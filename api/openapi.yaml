@@ -1,0 +1,318 @@
+openapi: 3.1.0
+info:
+  title: CMDBuild Search Filters Service
+  version: 1.0.0
+  description: >
+    Сервис фильтров для страницы поиска по карточкам CI в CMDBuild.
+    Отдаёт нормализованную схему фильтров: атрибуты корневого класса и объединённую
+    схему по выбранным дочерним классам. lookup-поля — со значениями; reference-поля —
+    только имя целевого класса. Источник метаданных — CMDBuild REST API v3 (технический сервис-аккаунт).
+servers:
+  - url: /api/v1
+    description: Базовый префикс API
+
+paths:
+  /filters/root:
+    get:
+      operationId: getRootFilters
+      summary: Схема фильтров корневого класса CI
+      description: >
+        Возвращает атрибуты корневого класса (lookup — со значениями, reference — с targetClass)
+        и поле-селектор "Тип CI" со списком дочерних классов и признаком наличия статуса.
+      parameters:
+        - name: class
+          in: query
+          required: false
+          description: Имя класса. По умолчанию — корневой класс из конфига сервиса.
+          schema:
+            type: string
+            example: Ci
+      responses:
+        "200":
+          description: Схема фильтров корневого класса
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RootSchema"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          $ref: "#/components/responses/CmdbuildUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /filters/expand:
+    post:
+      operationId: expandFilters
+      summary: Объединённая схема фильтров по выбранным дочерним классам
+      description: >
+        Принимает список выбранных дочерних классов (+ уже выбранные значения) и возвращает
+        объединённый набор атрибутов: у каждого поля presentIn и common. lookup-поля — со значениями.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExpandRequest"
+      responses:
+        "200":
+          description: Объединённая схема выбранных классов
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExpandResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "502":
+          $ref: "#/components/responses/CmdbuildUnavailable"
+        "500":
+          $ref: "#/components/responses/InternalError"
+
+  /cache/invalidate:
+    post:
+      operationId: invalidateCache
+      summary: Инвалидация кэша (admin)
+      description: Сбрасывает кэш метаданных/схем. Защищён admin-токеном.
+      security:
+        - adminToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InvalidateRequest"
+      responses:
+        "200":
+          description: Результат инвалидации
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  invalidated:
+                    type: integer
+                    description: Число удалённых ключей
+                    example: 42
+                required: [invalidated]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+components:
+  securitySchemes:
+    adminToken:
+      type: apiKey
+      in: header
+      name: X-Admin-Token
+
+  schemas:
+    FieldType:
+      type: string
+      description: Нормализованный тип поля фильтра.
+      enum: [string, number, boolean, date, lookup, reference, classSelector]
+
+    LookupValue:
+      type: object
+      properties:
+        id:
+          type: integer
+          example: 1
+        code:
+          type: string
+          example: HP
+        description:
+          type: string
+          example: Hewlett-Packard
+        parentId:
+          type: [integer, "null"]
+          description: Родитель для иерархических lookup.
+          example: null
+      required: [id, code, description]
+
+    FilterField:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Системное имя атрибута.
+          example: Brand
+        label:
+          type: string
+          description: Человекочитаемая подпись.
+          example: Производитель
+        type:
+          $ref: "#/components/schemas/FieldType"
+        multiValue:
+          type: boolean
+          default: false
+        lookupType:
+          type: string
+          description: Только для type=lookup — имя lookup-типа.
+          example: Brands
+        values:
+          type: array
+          description: Только для type=lookup — все значения справочника.
+          items:
+            $ref: "#/components/schemas/LookupValue"
+        targetClass:
+          type: string
+          description: Только для type=reference — имя целевого класса (значения не отдаются).
+          example: Room
+        common:
+          type: boolean
+          description: Только в ответе expand — атрибут присутствует во всех выбранных классах.
+        presentIn:
+          type: array
+          description: Только в ответе expand — классы, в которых атрибут присутствует.
+          items:
+            type: string
+      required: [name, label, type, multiValue]
+
+    ClassOption:
+      type: object
+      description: Вариант в поле-селекторе "Тип CI".
+      properties:
+        name:
+          type: string
+          example: Server
+        label:
+          type: string
+          example: Сервер
+        hasStatus:
+          type: boolean
+          description: Есть ли у класса статус-атрибут.
+          example: true
+      required: [name, label, hasStatus]
+
+    ClassSelector:
+      type: object
+      description: Синтетическое поле "Тип CI".
+      properties:
+        name:
+          type: string
+          example: __ciType
+        label:
+          type: string
+          example: Тип CI
+        type:
+          type: string
+          const: classSelector
+        multiValue:
+          type: boolean
+          default: true
+        values:
+          type: array
+          items:
+            $ref: "#/components/schemas/ClassOption"
+      required: [name, label, type, multiValue, values]
+
+    RootSchema:
+      type: object
+      properties:
+        class:
+          type: string
+          example: Ci
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/FilterField"
+        ciTypeField:
+          $ref: "#/components/schemas/ClassSelector"
+      required: [class, fields, ciTypeField]
+
+    ExpandRequest:
+      type: object
+      properties:
+        classes:
+          type: array
+          minItems: 1
+          description: Системные имена выбранных дочерних классов.
+          items:
+            type: string
+          example: [Server, NetworkDevice]
+        selected:
+          type: object
+          description: Карта "имя поля -> выбранные значения" (контекст, опционально).
+          additionalProperties:
+            type: array
+            items: {}
+          example:
+            Brand: [1, 2]
+            __status: [active]
+      required: [classes]
+
+    ExpandResponse:
+      type: object
+      properties:
+        classes:
+          type: array
+          items:
+            type: string
+          example: [Server, NetworkDevice]
+        fields:
+          type: array
+          items:
+            $ref: "#/components/schemas/FilterField"
+      required: [classes, fields]
+
+    InvalidateRequest:
+      type: object
+      properties:
+        scope:
+          type: string
+          enum: [all, class, lookup, schemas]
+          example: all
+        name:
+          type: string
+          description: Имя класса/lookup для scope=class|lookup.
+          example: Server
+        withSession:
+          type: boolean
+          description: Для scope=all — сбрасывать ли и токен сессии.
+          default: false
+      required: [scope]
+
+    ApiError:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: INVALID_CLASS
+            message:
+              type: string
+              example: Класс 'Foo' не найден
+            details:
+              type: object
+              additionalProperties: true
+          required: [code, message]
+      required: [error]
+
+  responses:
+    BadRequest:
+      description: Некорректный запрос
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    Unauthorized:
+      description: Нет/невалидный admin-токен
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    CmdbuildUnavailable:
+      description: CMDBuild недоступен
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
+    InternalError:
+      description: Внутренняя ошибка
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ApiError"
